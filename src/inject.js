@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const INJECT_VERSION = "2026-02-11.1";
+  const INJECT_VERSION = "2026-03-26.2";
 
   const config = window.__BETTER_GATEWAY_CONFIG__ || {
     reconnectIntervalMs: 3000,
@@ -21,6 +21,133 @@
   let pendingForcedReconnect = false;
   let lastConnectionArgs = null;
   let lastPageReloadAt = 0;
+
+  /**
+   * Control UI renders markdown code blocks with .code-block-header / .code-block-copy,
+   * but the shipped control-ui CSS bundle omits rules for those classes. Without them,
+   * the language label and copy button crowd together and both "Copy" / "Copied!" show at once.
+   */
+  function injectControlUiCodeBlockCss() {
+    if (document.getElementById("better-gateway-code-block-css")) return;
+    const el = document.createElement("style");
+    el.id = "better-gateway-code-block-css";
+    el.textContent =
+      ".code-block-wrapper{display:flex;flex-direction:column;border:1px solid var(--border,#1e2028);border-radius:var(--radius-md,8px);overflow:hidden;margin:.75em 0;max-width:100%}" +
+      ".code-block-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;background:var(--bg-elevated,#191c24);border-bottom:1px solid var(--border,#1e2028);box-sizing:border-box;min-height:36px}" +
+      ".code-block-lang{flex:1;min-width:0;font-size:12px;font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--muted,#9ca3af);text-transform:lowercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".code-block-copy{flex-shrink:0;font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;border:1px solid var(--border,#1e2028);background:var(--secondary,#161920);color:var(--text,#d4d4d8);cursor:pointer}" +
+      ".code-block-copy:hover{background:var(--bg-hover,#1f2330)}" +
+      ".code-block-wrapper>pre,.code-block-wrapper pre{margin:0!important;border:none!important;border-radius:0!important}" +
+      ".code-block-copy .code-block-copy__done{display:none!important}" +
+      ".code-block-copy.copied .code-block-copy__idle{display:none!important}" +
+      ".code-block-copy.copied .code-block-copy__done{display:inline!important}";
+    (document.head || document.documentElement).appendChild(el);
+  }
+
+  injectControlUiCodeBlockCss();
+
+  /** Prism.js: fence highlighting for Control UI markdown (CDN: core + autoloader). */
+  var PRISM_CDN_VERSION = "1.29.0";
+  var PRISM_CDN_BASE =
+    "https://cdnjs.cloudflare.com/ajax/libs/prism/" + PRISM_CDN_VERSION;
+  var prismHighlightTimer = null;
+  var prismObserverStarted = false;
+  var prismHighlighterInitStarted = false;
+
+  function injectPrismCompatCss() {
+    if (document.getElementById("better-gateway-prism-compat-css")) return;
+    var el = document.createElement("style");
+    el.id = "better-gateway-prism-compat-css";
+    el.textContent =
+      ".code-block-wrapper pre code[class*='language-']{display:block;outline:0}" +
+      ".code-block-wrapper pre code .token{background:none!important}" +
+      ".code-block-wrapper pre{background:#2d2d2d!important;color:#ccc!important}";
+    (document.head || document.documentElement).appendChild(el);
+  }
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.onload = function () {
+        resolve();
+      };
+      s.onerror = function () {
+        reject(new Error("Failed to load " + src));
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  function runPrismHighlightPass() {
+    if (!window.Prism || typeof window.Prism.highlightElement !== "function") return;
+    var sel =
+      ".code-block-wrapper pre code[class*='language-'], pre.code-block code[class*='language-']";
+    var nodes = document.querySelectorAll(sel);
+    for (var i = 0; i < nodes.length; i++) {
+      try {
+        window.Prism.highlightElement(nodes[i]);
+      } catch (_e) {}
+    }
+  }
+
+  function schedulePrismHighlight() {
+    if (prismHighlightTimer !== null) return;
+    prismHighlightTimer = setTimeout(function () {
+      prismHighlightTimer = null;
+      runPrismHighlightPass();
+    }, 80);
+  }
+
+  function initPrismHighlighter() {
+    if (prismHighlighterInitStarted) return;
+    prismHighlighterInitStarted = true;
+    injectPrismCompatCss();
+
+    var link = document.createElement("link");
+    link.id = "better-gateway-prism-theme";
+    link.rel = "stylesheet";
+    link.href = PRISM_CDN_BASE + "/themes/prism-tomorrow.min.css";
+    document.head.appendChild(link);
+
+    loadScript(PRISM_CDN_BASE + "/components/prism-core.min.js")
+      .then(function () {
+        return loadScript(PRISM_CDN_BASE + "/plugins/autoloader/prism-autoloader.min.js");
+      })
+      .then(function () {
+        if (
+          window.Prism &&
+          window.Prism.plugins &&
+          window.Prism.plugins.autoloader
+        ) {
+          window.Prism.plugins.autoloader.languages_path =
+            PRISM_CDN_BASE + "/components/";
+        }
+        runPrismHighlightPass();
+        if (prismObserverStarted) return;
+        prismObserverStarted = true;
+        var obs = new MutationObserver(function () {
+          schedulePrismHighlight();
+        });
+        if (document.body) {
+          obs.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          });
+        }
+      })
+      .catch(function (err) {
+        console.warn("[better-gateway] Prism failed to load", err);
+      });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initPrismHighlighter);
+  } else {
+    initPrismHighlighter();
+  }
 
   function createStatusIndicator() {
     if (statusIndicator) return statusIndicator;
